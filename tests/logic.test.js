@@ -93,3 +93,58 @@ test("results CSV export shape", () => {
   assert.match(csv, /lineNumber,matched,firstMatch,line/);
   assert.match(csv, /1,yes,aaa/);
 });
+
+test("parses CSV headers, empty fields, escaped quotes and multiline values", () => {
+  const rows = L.parseCSV('\uFEFFname,note,code\r\nA,"first\nsecond",AB-12\r\nB,"a ""quote"", here",\r\n');
+  assert.deepEqual(rows, [
+    ["name", "note", "code"],
+    ["A", "first\nsecond", "AB-12"],
+    ["B", 'a "quote", here', ""],
+  ]);
+  assert.deepEqual(L.parseCSV("a,b,\n"), [["a", "b", ""]]);
+  assert.deepEqual(L.parseCSV("a,b\n\n"), [["a", "b"], [""]]);
+});
+
+test("rejects unclosed and misplaced CSV quotes", () => {
+  for (const csv of ['a,"unclosed', 'a,un"quoted', 'a,"closed"extra']) {
+    assert.throws(() => L.parseCSV(csv), Error, csv);
+  }
+});
+
+test("tests and extracts named groups from a selected CSV column", () => {
+  const rows = L.parseCSV("name,code\nA,AB-12\nB,none\nC,XY-34\n");
+  const column = rows.slice(1).map((row) => row[1]);
+  const out = L.testLines("^[A-Z]{2}-\\d{2}$", "", column);
+  assert.equal(out.error, null);
+  assert.deepEqual(out.results.map((row) => [row.lineNumber, row.line, row.matched]), [
+    [1, "AB-12", true], [2, "none", false], [3, "XY-34", true],
+  ]);
+  const groups = L.extractNamedGroups("^(?<prefix>[A-Z]{2})-(?<number>\\d{2})$", "", column);
+  assert.equal(groups.error, null);
+  assert.deepEqual(groups.rows, [
+    { lineNumber: 1, match: "AB-12", prefix: "AB", number: "12" },
+    { lineNumber: 3, match: "XY-34", prefix: "XY", number: "34" },
+  ]);
+});
+
+test("treats each selected multiline CSV value as one test", () => {
+  const column = L.parseCSV('note\n"first\nsecond"\nlast\n').slice(1).map((row) => row[0]);
+  const pattern = "^(?<value>[\\s\\S]+)$";
+  const out = L.testLines(pattern, "", column);
+  assert.deepEqual(out.results.map((row) => row.line), ["first\nsecond", "last"]);
+  assert.deepEqual(L.extractNamedGroups(pattern, "", column).rows, [
+    { lineNumber: 1, match: "first\nsecond", value: "first\nsecond" },
+    { lineNumber: 2, match: "last", value: "last" },
+  ]);
+});
+
+test("both exports keep quoted line breaks inside a selected cell", () => {
+  for (const value of ["one\rtwo", "one\ntwo", "one\r\ntwo", 'one, "two"']) {
+    const column = L.parseCSV('A,"' + value.replace(/"/g, '""') + '"\r\n').map(row => row[1]);
+    const pattern = "^(?<text>[\\s\\S]+)$";
+    const results = L.testLines(pattern, "", column).results;
+    const groups = L.extractNamedGroups(pattern, "", column).rows;
+    assert.deepEqual(L.parseCSV(L.resultsToCSV(results)).slice(1), [["1", "yes", value, value]]);
+    assert.deepEqual(L.parseCSV(L.namedGroupsToCSV(groups)).slice(1), [["1", value, value]]);
+  }
+});

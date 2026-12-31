@@ -94,10 +94,44 @@ function compileRegex(pattern, flags) {
   catch (e) { return { regex: null, error: String(e.message || e) }; }
 }
 
+// Keep embedded newlines inside quoted cells. A final record separator is
+// not an extra row, but an empty field before it is still a real value.
+function parseCSV(text) {
+  const input = String(text).replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [], field = "", quoted = false, closed = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch !== '"') field += ch;
+      else if (input[i + 1] === '"') { field += '"'; i++; }
+      else { quoted = false; closed = true; }
+    } else if (ch === "," || ch === "\n" || ch === "\r") {
+      row.push(field);
+      field = "";
+      closed = false;
+      if (ch !== ",") {
+        rows.push(row);
+        row = [];
+        if (ch === "\r" && input[i + 1] === "\n") i++;
+      }
+    } else if (closed || (ch === '"' && field !== "")) {
+      throw new Error("Unexpected text or quote in CSV row " + (rows.length + 1) + ".");
+    } else if (ch === '"') {
+      quoted = true;
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw new Error("Unclosed quote in CSV row " + (rows.length + 1) + ".");
+  if (row.length || field || closed) rows.push(row.concat(field));
+  return rows;
+}
+
 function testLines(pattern, flags, text) {
   const compiled = compileRegex(pattern, flags);
   if (!compiled.regex) return { error: compiled.error, results: [], truncated: false };
-  const all = String(text || "").split(/\r?\n/);
+  const all = Array.isArray(text) ? text : String(text || "").split(/\r?\n/);
   const truncated = all.length > MAX_LINES;
   const lines = all.slice(0, MAX_LINES);
   const results = lines.map((line, idx) => {
@@ -131,7 +165,7 @@ function splitMatchedUnmatched(results) {
 }
 
 function resultsToCSV(results) {
-  const esc = (v) => { const t = String(v == null ? "" : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const esc = (v) => { const t = String(v == null ? "" : v); return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const lines = ["lineNumber,matched,firstMatch,line"];
   (results || []).forEach((r) => { lines.push([r.lineNumber, r.matched ? "yes" : "no", esc(r.matches && r.matches[0] ? r.matches[0].match : ""), esc(r.line)].join(",")); });
   return lines.join("\n") + "\n";
@@ -140,10 +174,10 @@ function resultsToCSV(results) {
 function namedGroupsToCSV(rows) {
   if (!rows || !rows.length) return "lineNumber,match\n";
   const cols = Array.from(rows.reduce((s, r) => { Object.keys(r).forEach((k) => s.add(k)); return s; }, new Set(["lineNumber", "match"])));
-  const esc = (v) => { const t = String(v == null ? "" : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const esc = (v) => { const t = String(v == null ? "" : v); return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   return [cols.join(",")].concat(rows.map((r) => cols.map((c) => esc(r[c])).join(","))).join("\n") + "\n";
 }
 
-const api = { MAX_LINES, PATTERN_LIBRARY, explainRegex, compileRegex, testLines, extractNamedGroups, splitMatchedUnmatched, resultsToCSV, namedGroupsToCSV };
+const api = { MAX_LINES, PATTERN_LIBRARY, explainRegex, compileRegex, parseCSV, testLines, extractNamedGroups, splitMatchedUnmatched, resultsToCSV, namedGroupsToCSV };
 if (typeof module !== "undefined" && module.exports) { module.exports = api; }
 if (typeof window !== "undefined") { window.RegexExplainTest = api; }
