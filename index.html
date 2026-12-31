@@ -37,7 +37,17 @@
 <div><label for="flags">Flags</label><input type="text" id="flags" value="i" placeholder="g, i, m"></div>
 <div><label for="library">Pattern library</label><select id="library"><option value="">Pick a common pattern...</option></select></div>
 </div>
-<label for="text">Test text (one test per line, paste a whole log or a CSV column)</label>
+<div class="cols">
+<div><label for="inputMode">Input format</label>
+<select id="inputMode">
+<option value="lines">Plain text (one test per line)</option>
+<option value="header">CSV with a header</option>
+<option value="csv">CSV without a header</option>
+</select></div>
+<div id="columnPicker" hidden><label for="column">Column to test</label>
+<select id="column" disabled></select></div>
+</div>
+<label for="text">Test text or pasted CSV</label>
 <textarea id="text" rows="8" placeholder="INV-1001&#10;hello world&#10;INV-1002"></textarea>
 <p class="privacy">Runs 100% in your browser. Your files never leave this device.</p>
 <button class="btn-run" id="run">Explain and test</button>
@@ -50,7 +60,7 @@
 <h2>How it works</h2>
 <ul>
 <li>JavaScript flavour regex with flags, explained token by token in plain English: classes, quantifiers, groups, anchors and escapes.</li>
-<li>Bulk mode applies the pattern to every line of a pasted log or CSV column and shows per-line pass or fail with the first match.</li>
+<li>Test one line at a time or paste CSV and choose a column. Each selected cell counts as one test, even when it contains a line break.</li>
 <li>Named groups are collected into a table you can export as CSV.</li>
 <li>A small pattern library covers email, SKU, invoice number, log timestamp, USD amount and IPv4.</li>
 <li>Exports a matched and unmatched results CSV so you can see exactly which row 4,812 failed, and why.</li>
@@ -67,18 +77,59 @@ const $=(id)=>document.getElementById(id);let lastResults=[],lastGroups=[];
 const lib=$("library");RegexExplainTest.PATTERN_LIBRARY.forEach((e,i)=>{const o=document.createElement("option");o.value=i;o.textContent=e.name+" - "+e.description;lib.appendChild(o);});
 lib.addEventListener("change",()=>{if(lib.value==="")return;const e=RegexExplainTest.PATTERN_LIBRARY[+lib.value];$("pattern").value=e.pattern;if(!$("text").value)$("text").value=e.example;});
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;");}
+const mode = $("inputMode"), column = $("column");
+let csvRows = [];
+function resetResults() {
+  $("expRes").disabled = $("expGroups").disabled = true;
+  $("results").textContent = "";
+  $("msg").textContent = "";
+}
+function refreshColumns() {
+  resetResults();
+  const previous = column.value;
+  column.replaceChildren();
+  column.disabled = true;
+  csvRows = [];
+  $("columnPicker").hidden = mode.value === "lines";
+  if (mode.value === "lines") return;
+  try {
+    const rows = RegexExplainTest.parseCSV($("text").value);
+    if (!rows.length) { $("msg").textContent = "Paste CSV to choose a column."; return; }
+    const headers = mode.value === "header" ? rows.shift() : [];
+    if (!rows.length) { $("msg").textContent = "Add a data row below the header."; return; }
+    const width = rows.reduce((max, row) => Math.max(max, row.length), headers.length);
+    for (let i = 0; i < width; i++) {
+      const label = headers[i] ? (i + 1) + ": " + headers[i] : "Column " + (i + 1);
+      column.add(new Option(label, String(i)));
+    }
+    if (previous !== "" && Number(previous) < width) column.value = previous;
+    column.disabled = false;
+    csvRows = rows;
+  } catch (error) {
+    $("msg").textContent = error.message;
+  }
+}
+mode.addEventListener("change", refreshColumns);
+$("text").addEventListener("input", refreshColumns);
+column.addEventListener("change", resetResults);
+$("pattern").addEventListener("input", resetResults);
+$("flags").addEventListener("input", resetResults);
+lib.addEventListener("change", refreshColumns);
 $("run").addEventListener("click",()=>{
+ refreshColumns();
+ if (mode.value !== "lines" && column.disabled) return;
+ const input = mode.value === "lines" ? $("text").value : csvRows.map(row => row[column.value] || "");
  const pattern=$("pattern").value;const flags=$("flags").value.replace(/[^gimsuy]/g,"");
  const segs=RegexExplainTest.explainRegex(pattern);
  let h="<h3>Plain English breakdown</h3><table><tr><th>Part</th><th>Meaning</th></tr>"+segs.map(s=>"<tr><td><code>"+esc(s.token)+"</code></td><td>"+esc(s.explanation)+"</td></tr>").join("")+"</table>";
- const out=RegexExplainTest.testLines(pattern,flags,$("text").value);
+ const out=RegexExplainTest.testLines(pattern,flags,input);
  if(out.error){$("results").innerHTML=h+"<p class='fail'>Pattern error: "+esc(out.error)+"</p>";$("msg").textContent="The pattern does not compile.";return;}
- lastResults=out.results;const g=RegexExplainTest.extractNamedGroups(pattern,flags,$("text").value);lastGroups=g.rows||[];
+ lastResults=out.results;const g=RegexExplainTest.extractNamedGroups(pattern,flags,input);lastGroups=g.rows||[];
  const split=RegexExplainTest.splitMatchedUnmatched(out.results);
  h+="<h3>Bulk results: "+split.matched.length+" matched, "+split.unmatched.length+" did not"+(out.truncated?" (input truncated at "+RegexExplainTest.MAX_LINES+" lines)":"")+"</h3><table><tr><th>Line</th><th>Result</th><th>First match</th><th>Text</th></tr>"+out.results.slice(0,300).map(r=>"<tr><td>"+r.lineNumber+"</td><td class='"+(r.matched?"pass":"fail")+"'>"+(r.matched?"match":"no match")+"</td><td>"+esc(r.matches[0]?r.matches[0].match:"")+"</td><td>"+esc(r.line.slice(0,120))+"</td></tr>").join("")+"</table>";
  if(lastGroups.length)h+="<h3>Named groups ("+lastGroups.length+")</h3><pre class='out'>"+esc(JSON.stringify(lastGroups.slice(0,20),null,2))+"</pre>";
  $("results").innerHTML=h;$("expRes").disabled=false;$("expGroups").disabled=!lastGroups.length;
- $("msg").textContent="Tested "+out.results.length+" line(s).";
+ $("msg").textContent="Tested "+out.results.length+(mode.value === "lines" ? " line(s)." : " CSV row(s).");
 });
 function dl(name,text){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:"text/csv"}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
 $("expRes").addEventListener("click",()=>dl("regex-results.csv",RegexExplainTest.resultsToCSV(lastResults)));
